@@ -1,0 +1,81 @@
+name: Deploy to GitHub Pages
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# Um deploy por vez, sem interromper o que já está publicando.
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+env:
+  # Ao atualizar o Godot usado no projeto, mude aqui também.
+  GODOT_VERSION: 4.7.2
+
+jobs:
+  build:
+    name: Exportar para Web
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Cache do Godot
+        id: cache-godot
+        uses: actions/cache@v6
+        with:
+          path: |
+            ~/godot
+            ~/.local/share/godot/export_templates
+          key: godot-web-${{ runner.os }}-${{ env.GODOT_VERSION }}
+
+      - name: Baixar Godot e modelos de exportação
+        if: steps.cache-godot.outputs.cache-hit != 'true'
+        run: |
+          base="https://github.com/godotengine/godot/releases/download/${GODOT_VERSION}-stable"
+          editor="Godot_v${GODOT_VERSION}-stable_linux.x86_64"
+          templates="$HOME/.local/share/godot/export_templates/${GODOT_VERSION}.stable"
+
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/godot.zip" "$base/$editor.zip"
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/templates.tpz" "$base/Godot_v${GODOT_VERSION}-stable_export_templates.tpz"
+
+          mkdir -p "$HOME/godot" "$templates"
+          unzip -q "$RUNNER_TEMP/godot.zip" -d "$HOME/godot"
+          mv "$HOME/godot/$editor" "$HOME/godot/godot"
+          # Só os modelos Web, para o cache ficar pequeno.
+          unzip -q -j "$RUNNER_TEMP/templates.tpz" 'templates/web_*' 'templates/version.txt' -d "$templates"
+
+      - name: Importar recursos
+        run: ~/godot/godot --headless --import
+
+      - name: Exportar o jogo
+        run: |
+          mkdir -p build/web
+          ~/godot/godot --headless --export-release "Web" build/web/index.html
+          # O Godot nem sempre retorna erro quando a exportação falha.
+          for arquivo in index.html index.js index.wasm index.pck; do
+            test -s "build/web/$arquivo" || { echo "::error::Faltou build/web/$arquivo"; exit 1; }
+          done
+
+      - name: Enviar para o Pages
+        uses: actions/upload-pages-artifact@v5
+        with:
+          path: build/web
+
+  deploy:
+    name: Publicar
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v5
